@@ -1,106 +1,152 @@
 import 'package:flutter/material.dart';
 import 'package:table_calendar/table_calendar.dart';
 import 'package:firebase_core/firebase_core.dart';
-import 'package:cloud_firestore/cloud_firestore.dart'; // ←追加
-import 'firebase_options.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:intl/intl.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  await Firebase.initializeApp(
-    options: DefaultFirebaseOptions.currentPlatform,
-  );
-  runApp(const NekoCalendarApp());
+  await Firebase.initializeApp();
+  runApp(NekoMaruCalendar());
 }
 
-class NekoCalendarApp extends StatelessWidget {
-  const NekoCalendarApp({super.key});
-
+class NekoMaruCalendar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
       title: 'ねこまるカレンダー',
       theme: ThemeData(
+        primaryColor: Color(0xFFeaf4ff),
+        scaffoldBackgroundColor: Color(0xFFeaf4ff),
         fontFamily: 'KTEGAKI',
-        primarySwatch: Colors.blue,
+        textTheme: const TextTheme(
+          bodyMedium: TextStyle(color: Color(0xFF007bff)),
+        ),
       ),
-      home: const CalendarPage(),
+      home: CalendarHomePage(),
     );
   }
 }
 
-class CalendarPage extends StatefulWidget {
-  const CalendarPage({super.key});
-
+class CalendarHomePage extends StatefulWidget {
   @override
-  State<CalendarPage> createState() => _CalendarPageState();
+  _CalendarHomePageState createState() => _CalendarHomePageState();
 }
 
-class _CalendarPageState extends State<CalendarPage> {
-  CalendarFormat _calendarFormat = CalendarFormat.month;
-  DateTime _selectedDay = DateTime.now();
-  Map<DateTime, List<String>> _events = {};
+class _CalendarHomePageState extends State<CalendarHomePage> {
+  late Map<DateTime, List<Map<String, dynamic>>> _events;
+  DateTime _focusedDay = DateTime.now();
+  DateTime? _selectedDay;
+  final _eventController = TextEditingController();
+  String _selectedColor = '青';
 
-  final TextEditingController _eventController = TextEditingController();
+  final Map<String, String> colorMap = {
+    '赤': '#ff4d4d',
+    '青': '#4da6ff',
+    '黄色': '#ffff66',
+    '緑': '#66ff66',
+    'ピンク': '#ff99cc',
+    '紫': '#cc99ff',
+  };
 
   @override
   void initState() {
     super.initState();
-    _loadEventsFromFirestore();
+    _events = {};
+    _fetchEvents();
   }
 
-  Future<void> _loadEventsFromFirestore() async {
+  void _fetchEvents() async {
     final snapshot =
         await FirebaseFirestore.instance.collection('events').get();
-    final data = <DateTime, List<String>>{};
+    Map<DateTime, List<Map<String, dynamic>>> loadedEvents = {};
 
     for (var doc in snapshot.docs) {
-      final dateStr = doc['date'] as String;
-      final event = doc['event'] as String;
-      final date = DateTime.parse(dateStr);
-      data[date] = [...(data[date] ?? []), event];
+      final data = doc.data();
+      final date = DateTime.parse(data['date']);
+      final title = data['title'] ?? '';
+      final color = data['color'] ?? '#4da6ff';
+
+      final normalizedDate = DateTime.utc(date.year, date.month, date.day);
+      if (loadedEvents[normalizedDate] == null) {
+        loadedEvents[normalizedDate] = [];
+      }
+      loadedEvents[normalizedDate]!.add({'title': title, 'color': color});
     }
 
     setState(() {
-      _events = data;
+      _events = loadedEvents;
     });
   }
 
-  Future<void> _saveEventToFirestore(String event) async {
+  List<Map<String, dynamic>> _getEventsForDay(DateTime day) {
+    return _events[DateTime.utc(day.year, day.month, day.day)] ?? [];
+  }
+
+  Future<void> _addEvent(String title, DateTime date, String colorName) async {
+    final hexColor = colorMap[colorName] ?? '#4da6ff';
     await FirebaseFirestore.instance.collection('events').add({
-      'date': _selectedDay.toIso8601String(),
-      'event': event,
+      'title': title,
+      'date': DateFormat('yyyy-MM-dd').format(date),
+      'color': hexColor,
     });
-  }
 
-  void _addEvent(String event) {
-    if (event.isEmpty) return;
+    final eventDate = DateTime.utc(date.year, date.month, date.day);
     setState(() {
-      _events[_selectedDay] = (_events[_selectedDay] ?? [])..add(event);
+      _events[eventDate] = (_events[eventDate] ?? []) +
+          [
+            {'title': title, 'color': hexColor}
+          ];
     });
-    _saveEventToFirestore(event);
-    _eventController.clear();
   }
 
   void _showAddEventDialog() {
+    _eventController.clear();
+    _selectedColor = '青';
+
     showDialog(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('予定を追加'),
-        content: TextField(
-          controller: _eventController,
-          decoration: const InputDecoration(hintText: '予定を入力'),
+        backgroundColor: Color(0xFFeaf4ff),
+        title: Text("予定を追加", style: TextStyle(color: Color(0xFF007bff))),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              controller: _eventController,
+              decoration: InputDecoration(labelText: '予定内容'),
+            ),
+            DropdownButton<String>(
+              value: _selectedColor,
+              items: colorMap.keys.map((String colorName) {
+                return DropdownMenuItem<String>(
+                  value: colorName,
+                  child: Text(colorName),
+                );
+              }).toList(),
+              onChanged: (String? newColor) {
+                setState(() {
+                  _selectedColor = newColor!;
+                });
+              },
+            ),
+          ],
         ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('キャンセル'),
-          ),
-          ElevatedButton(
             onPressed: () {
-              _addEvent(_eventController.text);
               Navigator.pop(context);
             },
-            child: const Text('保存'),
+            child: Text("キャンセル", style: TextStyle(fontSize: 12)),
+          ),
+          TextButton(
+            onPressed: () {
+              if (_eventController.text.isNotEmpty && _selectedDay != null) {
+                _addEvent(_eventController.text, _selectedDay!, _selectedColor);
+                Navigator.pop(context);
+              }
+            },
+            child: Text("追加", style: TextStyle(fontSize: 12)),
           ),
         ],
       ),
@@ -111,43 +157,83 @@ class _CalendarPageState extends State<CalendarPage> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('ねこまるカレンダー'),
+        title: Text('ねこまるカレンダー', style: TextStyle(color: Color(0xFF007bff))),
+        backgroundColor: Color(0xFFeaf4ff),
         centerTitle: true,
+        elevation: 0,
+        actions: [
+          IconButton(
+            icon: Icon(Icons.add, color: Color(0xFF007bff)),
+            onPressed: _showAddEventDialog,
+          ),
+        ],
       ),
       body: Column(
         children: [
           TableCalendar(
+            locale: 'ja_JP',
             firstDay: DateTime.utc(2020, 1, 1),
             lastDay: DateTime.utc(2030, 12, 31),
-            focusedDay: _selectedDay,
-            selectedDayPredicate: (day) => isSameDay(day, _selectedDay),
-            calendarFormat: _calendarFormat,
-            onDaySelected: (selectedDay, _) {
+            focusedDay: _focusedDay,
+            selectedDayPredicate: (day) => isSameDay(_selectedDay, day),
+            onDaySelected: (selected, focused) {
               setState(() {
-                _selectedDay = selectedDay;
-              });
-              _showAddEventDialog();
-            },
-            onFormatChanged: (format) {
-              setState(() {
-                _calendarFormat = format;
+                _selectedDay = selected;
+                _focusedDay = focused;
               });
             },
-            calendarStyle: const CalendarStyle(
-              todayDecoration:
-                  BoxDecoration(color: Colors.orange, shape: BoxShape.circle),
-              selectedDecoration:
-                  BoxDecoration(color: Colors.blue, shape: BoxShape.circle),
+            eventLoader: _getEventsForDay,
+            calendarStyle: CalendarStyle(
+              todayDecoration: BoxDecoration(
+                color: Color(0xFFa3d4ff),
+                shape: BoxShape.circle,
+              ),
+              selectedDecoration: BoxDecoration(
+                color: Color(0xFF007bff),
+                shape: BoxShape.circle,
+              ),
+              markerDecoration: BoxDecoration(
+                color: Colors.pinkAccent,
+                shape: BoxShape.circle,
+              ),
+              markersAlignment: Alignment.bottomCenter,
+            ),
+            headerStyle: HeaderStyle(
+              titleCentered: true,
+              formatButtonVisible: false,
+              titleTextStyle: TextStyle(
+                fontSize: 20,
+                color: Color(0xFF007bff),
+              ),
+              leftChevronIcon:
+                  Icon(Icons.chevron_left, color: Color(0xFF007bff)),
+              rightChevronIcon:
+                  Icon(Icons.chevron_right, color: Color(0xFF007bff)),
             ),
           ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 8),
           Expanded(
             child: ListView(
-              children: (_events[_selectedDay] ?? [])
-                  .map((event) => ListTile(title: Text(event)))
-                  .toList(),
+              children:
+                  _getEventsForDay(_selectedDay ?? _focusedDay).map((event) {
+                return ListTile(
+                  title: Text(
+                    event['title'],
+                    style: TextStyle(
+                      color: Color(0xFF007bff),
+                      fontSize: 14,
+                    ),
+                  ),
+                  leading: CircleAvatar(
+                    backgroundColor: Color(
+                        int.parse(event['color'].substring(1, 7), radix: 16) +
+                            0xFF000000),
+                    radius: 6,
+                  ),
+                );
+              }).toList(),
             ),
-          )
+          ),
         ],
       ),
     );
